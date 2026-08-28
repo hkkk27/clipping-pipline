@@ -1,0 +1,26 @@
+# Generated output — never commit rendered clips, downloaded source video,
+# or transcripts (they're large, per-episode, and easy to regenerate).
+*.mp4
+*.mkv
+*.webm
+*.wav
+*.vtt
+*.srt
+clips/
+output/
+thumbnails/
+run*.log
+
+# Secrets — never commit API keys
+.env
+*.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS noise
+.DS_Store
+Thumbs.db

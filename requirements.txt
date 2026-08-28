@@ -1,0 +1,11 @@
+# Web scraping side (ScrapeGraphAI)
+scrapegraphai
+langchain-community==0.3.31   # pinned: scrapegraphai 1.76.0's code imports
+                                # ChatOllama from a path that langchain-community
+                                # >=0.4.0 removed. Using a newer langchain-community
+                                # will break `from scrapegraphai.graphs import ...`
+                                # with: ImportError: cannot import name 'ChatOllama'
+langchain-openai               # needed for the OpenRouter model_instance workaround
+
+# Video download / transcript fetch
+yt-dlp
