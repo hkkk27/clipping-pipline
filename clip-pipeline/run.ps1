@@ -5,15 +5,20 @@
 
 .DESCRIPTION
     Wraps the proven-working podcli path documented in run-podcli.md:
-    download/transcript -> heuristic clip selection -> cut -> center-crop
-    reframe -> burned-in captions -> export.
+    download/transcript -> heuristic clip selection -> cut -> face-tracked
+    crop reframe -> burned-in captions -> export.
 
     AI-based clip scoring and title/description generation are skipped by
     design (PODCLI_AI_PROVIDER=api with no key set) — see run-podcli.md
-    bug #2. This always uses the reliable heuristic path. Face-tracked crop
-    is not used here — see face-crop-fix.md for that status; this script
-    always renders with --crop center --no-speakers, the only path proven
-    to render reliably end-to-end.
+    bug #2. This always uses the reliable heuristic path.
+
+    Defaults to face-tracked crop (--crop speaker), which produces better
+    output (the crop follows who's talking) but is slow: ~6-7 minutes per
+    clip on this machine, dominated by Remotion's headless-Chromium caption
+    render, not the face tracking itself — see face-crop-fix.md. It is NOT
+    a hang, just genuinely slow; budget real time for -Top 5 (30-40+ min).
+    Use -FastCrop to fall back to instant center-crop when speed matters
+    more than tracking quality.
 
 .PARAMETER Source
     A YouTube URL, or a path to a local video file already on disk.
@@ -31,11 +36,15 @@
 .PARAMETER Top
     Number of clips to produce. Default 5.
 
+.PARAMETER FastCrop
+    Use instant center-crop instead of the default face-tracked crop.
+    Trades tracking quality for speed (seconds instead of minutes per clip).
+
 .EXAMPLE
     .\run.ps1 -Source "https://www.youtube.com/watch?v=XXXXXXXXXXX"
 
 .EXAMPLE
-    .\run.ps1 -Source "C:\videos\episode.mp4" -Transcript "C:\videos\episode.en.vtt" -Top 3
+    .\run.ps1 -Source "C:\videos\episode.mp4" -Transcript "C:\videos\episode.en.vtt" -Top 3 -FastCrop
 #>
 
 param(
@@ -46,7 +55,9 @@ param(
 
     [string]$OutputDir,
 
-    [int]$Top = 5
+    [int]$Top = 5,
+
+    [switch]$FastCrop
 )
 
 # Deliberately not "Stop": podcli and yt-dlp write benign lines (version
@@ -116,7 +127,7 @@ if ($isUrl) {
     $videoPath = (Resolve-Path $Source).Path
 
     if (-not $Transcript) {
-        Fail "Local video needs -Transcript. Local Whisper transcription crashes on this machine (AVX-512 illegal instruction, see run-podcli.md bug #1). Pull captions instead, e.g.: yt-dlp --write-auto-sub --sub-lang en --skip-download --sub-format vtt -o episode.%(ext)s <source-url>"
+        Fail "Local video needs -Transcript. Local Whisper transcription crashes on this machine (AVX-512 illegal instruction, see run-podcli.md bug #1). Pull captions instead: yt-dlp --write-auto-sub --sub-lang en --skip-download --sub-format vtt -o episode.%(ext)s YOUR_SOURCE_URL"
     }
     if (-not (Test-Path $Transcript)) { Fail "Transcript file not found: $Transcript" }
     $transcriptPath = (Resolve-Path $Transcript).Path
@@ -133,16 +144,21 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 # --- 3. Run podcli (piped stdin avoids the console-picker crash —
 #        see run-podcli.md bug #3) -----------------------------------------
 
-Write-Host "Processing with podcli (heuristic scoring, center-crop, captions)..." -ForegroundColor Cyan
+if ($FastCrop) {
+    Write-Host "Processing with podcli (heuristic scoring, center-crop, captions)..." -ForegroundColor Cyan
+    $cropArgs = @("--crop", "center", "--no-speakers")
+} else {
+    Write-Host "Processing with podcli (heuristic scoring, face-tracked crop, captions)..." -ForegroundColor Cyan
+    Write-Host "Face-tracked crop is slow (~6-7 min/clip, dominated by caption rendering, not a hang - see face-crop-fix.md). Use -FastCrop for instant center-crop instead." -ForegroundColor Yellow
+    $cropArgs = @("--crop", "speaker")
+}
 
 $podcliArgs = @(
     "process", $videoPath,
-    "--crop", "center",
     "--format", "vertical",
     "--top", $Top,
-    "--no-speakers",
     "--output", $OutputDir
-)
+) + $cropArgs
 if ($transcriptPath) {
     $podcliArgs += @("-t", $transcriptPath)
 }
@@ -150,6 +166,11 @@ if ($transcriptPath) {
 Get-Content $emptyStdin | & podcli @podcliArgs
 if ($LASTEXITCODE -ne 0) { Fail "podcli process failed. Check output above." }
 
+$clips = Get-ChildItem $OutputDir -Filter "*.mp4" -ErrorAction SilentlyContinue
+if (-not $clips) {
+    Fail "podcli exited cleanly but produced no clips. Check output above (a common cause: -Transcript doesn't match Source's timeline, e.g. a full-episode transcript against an already-cut short clip)."
+}
+
 Write-Host ""
 Write-Host "Done. Clips in: $OutputDir" -ForegroundColor Green
-Get-ChildItem $OutputDir -Filter "*.mp4" | ForEach-Object { Write-Host "  - $($_.Name)" }
+$clips | ForEach-Object { Write-Host "  - $($_.Name)" }

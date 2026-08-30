@@ -15,22 +15,35 @@ pipeline.
 **Working end-to-end today:** `clip-pipeline/run.ps1` — one command, from a
 YouTube URL or a local video (+ transcript), to exported vertical clips with
 burned-in captions. Wraps: download/transcript → clip selection (heuristic,
-not AI-scored) → cut → center-crop reframe → burned-in captions → export.
-Produced 5 real clips from a test episode this way (manually, before the
-script existed); the script itself is validated on the argument-building,
-path-resolution, and error-handling paths, and correctly reaches real podcli
-processing — but hasn't yet been run start-to-finish against a fresh full
-episode (the original test episode's source video was cleaned up after that
-run, only its transcript survived). Run it once against a real episode
-before trusting it unattended.
+not AI-scored) → cut → face-tracked crop reframe (or center-crop with
+`-FastCrop`) → burned-in captions → export. Produced 5 real clips from a test
+episode this way (manually, before the script existed); the script itself is
+validated on the argument-building, path-resolution, and error-handling
+paths, and correctly reaches real podcli processing and correctly detects a
+zero-clip export as a failure — but hasn't yet been run start-to-finish
+against a fresh full episode (the original test episode's source video was
+cleaned up after that run, only its transcript survived). Run it once against
+a real episode before trusting it unattended.
 
 **Not working / not built yet:**
 - AI-based clip scoring (Claude CLI subprocess stalls — root-caused, not
   fixed, see below)
-- Face-tracked reframe (hangs — falls back to center crop; investigation
-  ongoing, see `clip-pipeline/face-crop-fix.md` if present)
 - Title/description/tag generation (blocked by the same Claude stall)
 - YouTube upload automation (not started)
+
+### Face-tracked crop — works, just slow (not actually a hang)
+
+Re-investigated and corrected: `--crop speaker` is **not** hung — it was
+directly reproduced end-to-end and completes, producing a correct
+face-tracked vertical clip. It's just slow: ~6-7 minutes per clip on this
+machine, and the dominant cost is podcli's Remotion/headless-Chromium caption
+rendering step, not the face-tracking itself (which finishes in ~30s). This
+affects *every* render, center-crop included — face-tracked crop just makes
+it more noticeable because people watch clip 1/5 and give up before the
+(long but bounded) timeouts fire. `run.ps1` now defaults to `--crop speaker`;
+pass `-FastCrop` when speed matters more than tracking quality. Full
+investigation, what was ruled out, and next steps for speeding up Remotion
+are in **[`clip-pipeline/face-crop-fix.md`](clip-pipeline/face-crop-fix.md)**.
 
 ### The Claude CLI stall — root cause found
 
@@ -79,9 +92,14 @@ several hours of debugging.
    # From a local video — you must supply a matching transcript (local
    # Whisper transcription crashes on this machine, see run-podcli.md bug #1)
    .\clip-pipeline\run.ps1 -Source "C:\videos\episode.mp4" -Transcript "C:\videos\episode.en.vtt"
+
+   # Faster, lower-quality crop (center-crop instead of face-tracked)
+   .\clip-pipeline\run.ps1 -Source "https://www.youtube.com/watch?v=XXXXXXXXXXX" -FastCrop
    ```
    Clips land in `D:\content\podcli-clips\<slug>\` by default (`-OutputDir`
-   to override), `-Top N` to control how many clips (default 5).
+   to override), `-Top N` to control how many clips (default 5). Default crop
+   is face-tracked (`--crop speaker`), which is slow — budget ~6-7 min/clip,
+   see face-crop-fix.md — use `-FastCrop` for near-instant center-crop.
 
    `run.ps1` handles the env vars and workarounds from
    [`clip-pipeline/run-podcli.md`](clip-pipeline/run-podcli.md#working-command-what-actually-produced-clips)
@@ -96,7 +114,7 @@ clipping-pipeline/
   clip-pipeline/
     run.ps1                     ← one-command pipeline: URL/video in, clips out
     run-podcli.md               ← podcli setup, every bug hit, and fixes
-    face-crop-fix.md            ← face-tracked crop hang: investigation/fix (if present)
+    face-crop-fix.md            ← face-tracked crop: why it's slow, not hung
   scrapegraph-example.py        ← standalone web scraper (see below)
 ```
 
@@ -136,8 +154,11 @@ X, or Reddit — those require their official APIs for legitimate access.
 1. **Get an `ANTHROPIC_API_KEY` and switch podcli to API mode** — unblocks AI
    clip scoring *and* title/description generation in one move, since the
    CLI-subprocess path is a Windows pipe bug with no cheap fix (see above).
-2. **Debug the face-tracked crop hang** (bug #4) — center-crop works but can
-   crop speakers out of frame. See `clip-pipeline/face-crop-fix.md` if present.
+2. **Speed up the Remotion caption-render stage** — the real bottleneck
+   behind "face-tracked crop is slow" (it's slow for center-crop too, just
+   less noticed). See `clip-pipeline/face-crop-fix.md` for concrete next
+   steps (time Remotion in isolation, check headless-Chromium performance,
+   consider lowering its internal render timeout).
 3. **Run `run.ps1` against one full fresh episode** to confirm the
    one-command path works start to finish, not just its argument/error
    handling (validated so far, but not a full real render).
