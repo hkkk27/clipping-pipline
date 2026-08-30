@@ -10,18 +10,45 @@ Plus a separate, unrelated side tool for scraping public web pages with an LLM
 because it was built in the same session, not because it's part of the video
 pipeline.
 
-## Status: partially working — read this before continuing
+## Status: core pipeline wrapped in one script — read this before continuing
 
-**Working end-to-end today:** download/transcript → clip selection (heuristic,
+**Working end-to-end today:** `clip-pipeline/run.ps1` — one command, from a
+YouTube URL or a local video (+ transcript), to exported vertical clips with
+burned-in captions. Wraps: download/transcript → clip selection (heuristic,
 not AI-scored) → cut → center-crop reframe → burned-in captions → export.
-Produced 5 real clips from a test episode this way.
+Produced 5 real clips from a test episode this way (manually, before the
+script existed); the script itself is validated on the argument-building,
+path-resolution, and error-handling paths, and correctly reaches real podcli
+processing — but hasn't yet been run start-to-finish against a fresh full
+episode (the original test episode's source video was cleaned up after that
+run, only its transcript survived). Run it once against a real episode
+before trusting it unattended.
 
 **Not working / not built yet:**
-- AI-based clip scoring (Claude integration stalls — see docs below)
-- Face-tracked reframe (hangs — falls back to center crop)
+- AI-based clip scoring (Claude CLI subprocess stalls — root-caused, not
+  fixed, see below)
+- Face-tracked reframe (hangs — falls back to center crop; investigation
+  ongoing, see `clip-pipeline/face-crop-fix.md` if present)
 - Title/description/tag generation (blocked by the same Claude stall)
 - YouTube upload automation (not started)
-- One-command orchestration (every stage currently run manually)
+
+### The Claude CLI stall — root cause found
+
+Confirmed by direct reproduction: `claude.cmd --print -p -` genuinely answers
+correctly and fast (sub-second) even under podcli's exact subprocess call,
+but the parent `subprocess.run`/`Wait-Job` call never returns — it hangs past
+its own timeout. The `claude` process and any child fully exit (verified via
+process listing) before the pipe read unblocks, so this is a Windows
+pipe-handle-inheritance issue (something in the CLI's spawn chain holds the
+stdout handle open transiently), not a shell/quoting bug — changing
+`shell=True` vs a plain argv list made no difference.
+
+There's no cheap fix for this from the podcli side. The reliable path is
+switching podcli to call the Anthropic API directly (`PODCLI_AI_PROVIDER`
+already supports `"api"` mode) instead of shelling out to the CLI — this
+needs an `ANTHROPIC_API_KEY` (paid, usage-based) which isn't set up on this
+machine. Until then, `run.ps1` deliberately forces heuristic scoring, which
+works reliably and is what already produced real clips.
 
 Full details, exact error messages, and the fixes/workarounds found for each
 issue are in **[`clip-pipeline/run-podcli.md`](clip-pipeline/run-podcli.md)**.
@@ -43,15 +70,22 @@ several hours of debugging.
 ## Quick start
 
 1. Install podcli — see [`clip-pipeline/run-podcli.md`](clip-pipeline/run-podcli.md#install)
-2. Get a transcript for your source video (prefer YouTube auto-captions over
-   local transcription — see the docs for why):
-   ```bash
-   pip install yt-dlp
-   yt-dlp --write-auto-sub --sub-lang en --skip-download --sub-format vtt \
-       -o "episode.%(ext)s" "<youtube-url>"
+2. Install yt-dlp: `pip install yt-dlp`
+3. Run the one-command pipeline:
+   ```powershell
+   # From a YouTube URL — downloads video + auto-captions automatically
+   .\clip-pipeline\run.ps1 -Source "https://www.youtube.com/watch?v=XXXXXXXXXXX"
+
+   # From a local video — you must supply a matching transcript (local
+   # Whisper transcription crashes on this machine, see run-podcli.md bug #1)
+   .\clip-pipeline\run.ps1 -Source "C:\videos\episode.mp4" -Transcript "C:\videos\episode.en.vtt"
    ```
-3. Run the pipeline (see the exact working command, with all env vars and
-   workarounds, in [`clip-pipeline/run-podcli.md`](clip-pipeline/run-podcli.md#working-command-what-actually-produced-clips))
+   Clips land in `D:\content\podcli-clips\<slug>\` by default (`-OutputDir`
+   to override), `-Top N` to control how many clips (default 5).
+
+   `run.ps1` handles the env vars and workarounds from
+   [`clip-pipeline/run-podcli.md`](clip-pipeline/run-podcli.md#working-command-what-actually-produced-clips)
+   for you — see that file if you want to run podcli manually instead.
 
 ## Repo layout
 
@@ -60,7 +94,9 @@ clipping-pipeline/
   README.md                    ← you are here
   requirements.txt              ← Python deps for the scraper side
   clip-pipeline/
+    run.ps1                     ← one-command pipeline: URL/video in, clips out
     run-podcli.md               ← podcli setup, every bug hit, and fixes
+    face-crop-fix.md            ← face-tracked crop hang: investigation/fix (if present)
   scrapegraph-example.py        ← standalone web scraper (see below)
 ```
 
@@ -97,12 +133,13 @@ X, or Reddit — those require their official APIs for legitimate access.
 
 ## Next steps (suggested order)
 
-1. **Fix or route around the Claude CLI stall** (`clip-pipeline/run-podcli.md`
-   bug #2) — this single fix unblocks AI clip scoring *and* title/description
-   generation, the two biggest quality upgrades available.
+1. **Get an `ANTHROPIC_API_KEY` and switch podcli to API mode** — unblocks AI
+   clip scoring *and* title/description generation in one move, since the
+   CLI-subprocess path is a Windows pipe bug with no cheap fix (see above).
 2. **Debug the face-tracked crop hang** (bug #4) — center-crop works but can
-   crop speakers out of frame.
-3. **Wire up YouTube upload** — podcli's backend already has the Google API
+   crop speakers out of frame. See `clip-pipeline/face-crop-fix.md` if present.
+3. **Run `run.ps1` against one full fresh episode** to confirm the
+   one-command path works start to finish, not just its argument/error
+   handling (validated so far, but not a full real render).
+4. **Wire up YouTube upload** — podcli's backend already has the Google API
    libraries installed; needs OAuth credentials set up and a test upload run.
-4. **Wrap it all in one script/command** — `video in → clips + titles +
-   uploaded, no manual steps`.
